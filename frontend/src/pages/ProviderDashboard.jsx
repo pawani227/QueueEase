@@ -1,0 +1,198 @@
+import { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
+import axios from 'axios';
+import { useAuth } from '../context/AuthContext';
+
+const API_URL = 'http://localhost:5000/api/queue';
+
+const ProviderDashboard = () => {
+  const { user, logout } = useAuth();
+  const navigate = useNavigate();
+
+  const [centers, setCenters] = useState([]);
+  const [centerId, setCenterId] = useState('');
+  const [doctorName, setDoctorName] = useState('');
+  const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
+  const [queue, setQueue] = useState([]);
+  const [msg, setMsg] = useState('');
+
+  const getHeaders = () => {
+    let token = localStorage.getItem('token');
+    if (!token) {
+      const savedUser = JSON.parse(localStorage.getItem('user') || '{}');
+      token = savedUser?.token || '';
+    }
+    return { Authorization: `Bearer ${token}` };
+  };
+
+  useEffect(() => {
+    axios.get(`${API_URL}/centers`).then((res) => {
+      setCenters(res.data);
+      if (res.data.length > 0) {
+        setCenterId(res.data[0]._id);
+        if (res.data[0].doctors.length > 0) {
+          setDoctorName(res.data[0].doctors[0].doctorName);
+        }
+      }
+    });
+  }, []);
+
+  const fetchQueue = async () => {
+    try {
+      const res = await axios.get(`${API_URL}/provider-queue`, {
+        params: { centerId, doctorName, date },
+        headers: getHeaders(),
+      });
+      setQueue(res.data);
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  useEffect(() => {
+    fetchQueue();
+  }, [centerId, doctorName, date]);
+
+  const selectedCenterObj = centers.find((c) => c._id === centerId);
+
+  const handleCallNext = async () => {
+    try {
+      const res = await axios.post(
+        `${API_URL}/call-next`,
+        { centerId, doctorName, date },
+        { headers: getHeaders() }
+      );
+      setMsg(res.data.message);
+      fetchQueue();
+    } catch (err) {
+      alert(err.response?.data?.message || 'Error calling next patient');
+    }
+  };
+
+  const updateStatus = async (id, status) => {
+    await axios.patch(
+      `${API_URL}/appointments/${id}/status`,
+      { status },
+      { headers: getHeaders() }
+    );
+    fetchQueue();
+  };
+
+  const handleLogout = () => {
+    if (logout) logout();
+    localStorage.clear();
+    navigate('/login');
+  };
+
+  return (
+    <div className="dashboard-container">
+      <header className="top-bar">
+        <div>
+          <h1>QueueEase — Doctor / Staff Queue Control</h1>
+          <span>Logged in as: {user?.name || 'Service Provider'}</span>
+        </div>
+        <button className="btn-danger-sm" onClick={handleLogout}>
+          Logout
+        </button>
+      </header>
+
+      <div className="panel-card" style={{ marginBottom: '20px' }}>
+        <h3>Select Active Clinic Queue</h3>
+        <div className="filter-row">
+          <div>
+            <label className="field-label">Medical Center:</label>
+            <select
+              value={centerId}
+              onChange={(e) => {
+                setCenterId(e.target.value);
+                const found = centers.find((c) => c._id === e.target.value);
+                setDoctorName(found?.doctors[0]?.doctorName || '');
+              }}
+            >
+              {centers.map((c) => (
+                <option key={c._id} value={c._id}>
+                  {c.name} ({c.city})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="field-label">Doctor / Service:</label>
+            <select value={doctorName} onChange={(e) => setDoctorName(e.target.value)}>
+              {selectedCenterObj?.doctors.map((d, i) => (
+                <option key={i} value={d.doctorName}>
+                  {d.doctorName} ({d.specialty})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="field-label">Queue Date (Clear to view all dates):</label>
+            <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+          </div>
+        </div>
+
+        <button className="btn-call-next" onClick={handleCallNext}>
+          🔔 Call Next Patient
+        </button>
+        {msg && (
+          <div className="alert-success" style={{ marginTop: '12px' }}>
+            {msg}
+          </div>
+        )}
+      </div>
+
+      <div className="panel-card">
+        <h3>Patient Queue List ({queue.length})</h3>
+        {queue.length === 0 ? (
+          <div className="empty-box">No patients registered for this queue yet.</div>
+        ) : (
+          <div className="queue-cards-list" style={{ marginTop: '15px' }}>
+            {queue.map((item) => (
+              <div key={item._id} className={`queue-ticket status-border-${item.status}`}>
+                <div className="flex-between">
+                  <div>
+                    <h4>
+                      Token #{String(item.queueNumber).padStart(2, '0')} —{' '}
+                      {item.customer?.name || 'Patient'}
+                    </h4>
+                    <div className="sub-text">
+                      📞 {item.customer?.phone || 'N/A'} | 📅 {item.date} | ⏰ {item.timeSlot}
+                    </div>
+                    {item.notes && <div className="sub-text">📝 Notes: {item.notes}</div>}
+                  </div>
+
+                  <div className="action-btns">
+                    <span className={`status-pill pill-${item.status}`}>
+                      {item.status.toUpperCase()}
+                    </span>
+                    {item.status === 'waiting' && (
+                      <button
+                        className="btn-outline-sm"
+                        onClick={() => updateStatus(item._id, 'in-progress')}
+                      >
+                        Start Now
+                      </button>
+                    )}
+                    {item.status === 'in-progress' && (
+                      <button
+                        className="btn-outline-sm"
+                        onClick={() => updateStatus(item._id, 'completed')}
+                      >
+                        Mark Completed
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+export default ProviderDashboard;
