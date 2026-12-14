@@ -1,0 +1,510 @@
+import mongoose from 'mongoose';
+import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
+import User from '../models/User.js';
+import MedicalCenter from '../models/MedicalCenter.js';
+import Appointment from '../models/Appointment.js';
+
+// Helper: Safely create user without double-hashing password
+const createSafeUser = async ({ name, email, phone, password, role }) => {
+  const newUser = new User({ name, email, phone, password, role });
+  await newUser.save();
+
+  if (!newUser.password.startsWith('$2')) {
+    const salt = await bcrypt.genSalt(10);
+    const hashedPassword = await bcrypt.hash(password, salt);
+    await User.updateOne({ _id: newUser._id }, { $set: { password: hashedPassword } });
+  }
+  return newUser;
+};
+
+// Auto-seed Default Admin & Service Provider Accounts
+const seedDefaultAccounts = async () => {
+  try {
+    const adminExists = await User.findOne({ email: 'admin@queueease.com' });
+    if (!adminExists) {
+      await createSafeUser({
+        name: 'System Admin',
+        email: 'admin@queueease.com',
+        phone: '0771000001',
+        password: 'password123',
+        role: 'admin',
+      });
+    }
+
+    const providerExists = await User.findOne({ email: 'doctor@queueease.com' });
+    if (!providerExists) {
+      await createSafeUser({
+        name: 'Dr. Sahan Wijesinghe',
+        email: 'doctor@queueease.com',
+        phone: '0771000002',
+        password: 'password123',
+        role: 'provider',
+      });
+    }
+  } catch (err) {
+    console.error('Seed user warning:', err.message);
+  }
+};
+
+if (mongoose.connection.readyState === 1) {
+  seedDefaultAccounts();
+} else {
+  mongoose.connection.once('connected', seedDefaultAccounts);
+}
+
+// Register User with Role
+export const registerAccountWithRole = async (req, res) => {
+  try {
+    const { name, email, phone, password, role } = req.body;
+
+    if (!name || !email || !phone || !password) {
+      return res.status(400).json({ message: 'Please fill in all required fields' });
+    }
+
+    const existing = await User.findOne({ email: email.toLowerCase() });
+    if (existing) {
+      return res.status(400).json({ message: 'An account with this email already exists' });
+    }
+
+    const validRole = ['customer', 'provider', 'admin'].includes(role) ? role : 'customer';
+    const user = await createSafeUser({
+      name,
+      email: email.toLowerCase(),
+      phone,
+      password,
+      role: validRole,
+    });
+
+    const token = jwt.sign(
+      { id: user._id, _id: user._id, role: user.role },
+      process.env.JWT_SECRET,
+      { expiresIn: '7d' }
+    );
+
+    res.status(201).json({
+      message: `${validRole.toUpperCase()} account created successfully!`,
+      token,
+      user: {
+        _id: user._id,
+        id: user._id,
+        name: user.name,
+        email: user.email,
+        phone: user.phone,
+        role: user.role,
+      },
+    });
+  } catch (error) {
+    res.status(500).json({ message: 'Registration failed', error: error.message });
+  }
+};
+
+// Admin: Get all Staff & Admins
+export const getStaffUsers = async (req, res) => {
+  try {
+    const staff = await User.find({ role: { $in: ['provider', 'admin'] } })
+      .select('-password')
+      .sort({ createdAt: -1 });
+    res.json(staff);
+  } catch (error) {
+    res.status(500).json({ message: 'Failed to load staff accounts' });
+  }
+};
+
+// Admin: Delete a Staff / Provider Account
+export const deleteStaffUser = async (req, res) => {
+  try {
+    if (String(req.user._id) === String(req.params.id)) {
+      return res.status(400).json({ message: 'You cannot delete your own active Admin account!' });
+    }
+    await User.findByIdAndDelete(req.params.id);
+    res.json({ message: 'Staff account deleted successfully' });
+  } catch (error) {
+    res.status(500).json({ message: 'Failed to delete staff account', error: error.message });
+  }
+};
+
+// Seed Sample Medical Centers
+const seedInitialCenters = async () => {
+  const count = await MedicalCenter.countDocuments();
+  if (count === 0) {
+    await MedicalCenter.insertMany([
+      {
+        name: 'Asiri Medical Center',
+        city: 'Colombo',
+        address: 'No. 181, Kirula Road, Colombo 05',
+        phone: '011-4665500',
+        doctors: [
+          {
+            doctorName: 'Dr. Kasun Perera',
+            specialty: 'OPD / General Physician',
+            availableSlots: ['09:00 AM', '10:00 AM', '11:00 AM', '04:00 PM'],
+          },
+          {
+            doctorName: 'Dr. Nimali Silva',
+            specialty: 'Cardiology Specialist',
+            availableSlots: ['09:30 AM', '11:30 AM', '03:00 PM'],
+          },
+          {
+            doctorName: 'Medical Lab Service',
+            specialty: 'Blood & Urine Testing',
+            availableSlots: ['08:00 AM', '09:00 AM', '10:00 AM'],
+          },
+        ],
+      },
+      {
+        name: 'Suwasewana Medicare',
+        city: 'Kandy',
+        address: 'No. 532, Peradeniya Road, Kandy',
+        phone: '081-2222404',
+        doctors: [
+          {
+            doctorName: 'Dr. Ruwan Bandara',
+            specialty: 'Dental Clinic / Surgeon',
+            availableSlots: ['09:00 AM', '10:30 AM', '02:00 PM'],
+          },
+          {
+            doctorName: 'Dr. Chamari Jayasinghe',
+            specialty: 'Child Specialist (Pediatrician)',
+            availableSlots: ['10:00 AM', '01:00 PM', '04:30 PM'],
+          },
+        ],
+      },
+      {
+        name: 'Sethma Channeling Center',
+        city: 'Gampaha',
+        address: 'No. 45, Colombo Road, Gampaha',
+        phone: '033-2225555',
+        doctors: [
+          {
+            doctorName: 'Dr. Sahan Wijesinghe',
+            specialty: 'ENT Specialist',
+            availableSlots: ['08:30 AM', '11:00 AM', '03:30 PM'],
+          },
+          {
+            doctorName: 'OPD Quick Care',
+            specialty: 'General Medical Consultation',
+            availableSlots: ['09:00 AM', '12:00 PM', '05:00 PM'],
+          },
+        ],
+      },
+    ]);
+  }
+};
+
+// Get all Medical Centers
+export const getCenters = async (req, res) => {
+  try {
+    await seedInitialCenters();
+    const { search } = req.query;
+
+    let query = {};
+    if (search) {
+      query = {
+        $or: [
+          { name: { $regex: search, $options: 'i' } },
+          { city: { $regex: search, $options: 'i' } },
+          { 'doctors.doctorName': { $regex: search, $options: 'i' } },
+          { 'doctors.specialty': { $regex: search, $options: 'i' } },
+        ],
+      };
+    }
+
+    const centers = await MedicalCenter.find(query).sort({ createdAt: -1 });
+    res.json(centers);
+  } catch (error) {
+    res.status(500).json({ message: 'Failed to load medical centers', error: error.message });
+  }
+};
+
+// Admin: Create Medical Center
+export const createCenter = async (req, res) => {
+  try {
+    const { name, city, address, phone } = req.body;
+    const center = await MedicalCenter.create({ name, city, address, phone, doctors: [] });
+    res.status(201).json(center);
+  } catch (error) {
+    res.status(500).json({ message: 'Error creating center', error: error.message });
+  }
+};
+
+// Admin: Update (Edit) Medical Center
+export const updateCenter = async (req, res) => {
+  try {
+    const { name, city, address, phone } = req.body;
+    const updated = await MedicalCenter.findByIdAndUpdate(
+      req.params.id,
+      { name, city, address, phone },
+      { new: true, runValidators: true }
+    );
+    if (!updated) return res.status(404).json({ message: 'Medical Center not found' });
+    res.json({ message: 'Medical Center updated successfully!', center: updated });
+  } catch (error) {
+    res.status(500).json({ message: 'Error updating center', error: error.message });
+  }
+};
+
+// Admin: Delete Medical Center
+export const deleteCenter = async (req, res) => {
+  try {
+    const deleted = await MedicalCenter.findByIdAndDelete(req.params.id);
+    if (!deleted) return res.status(404).json({ message: 'Medical Center not found' });
+
+    // Also remove appointments linked to this deleted center
+    await Appointment.deleteMany({ center: req.params.id });
+
+    res.json({ message: 'Medical Center deleted successfully!' });
+  } catch (error) {
+    res.status(500).json({ message: 'Error deleting center', error: error.message });
+  }
+};
+
+// Admin: Add Doctor / Service to Center
+export const addDoctorToCenter = async (req, res) => {
+  try {
+    const { centerId } = req.params;
+    const { doctorName, specialty, availableSlots } = req.body;
+
+    const center = await MedicalCenter.findById(centerId);
+    if (!center) return res.status(404).json({ message: 'Medical Center not found' });
+
+    center.doctors.push({ doctorName, specialty, availableSlots });
+    await center.save();
+
+    res.json(center);
+  } catch (error) {
+    res.status(500).json({ message: 'Error adding doctor/service', error: error.message });
+  }
+};
+
+// Admin: Update (Edit) Doctor / Service inside a Center
+export const updateDoctorInCenter = async (req, res) => {
+  try {
+    const { centerId, doctorId } = req.params;
+    const { doctorName, specialty, availableSlots } = req.body;
+
+    const center = await MedicalCenter.findById(centerId);
+    if (!center) return res.status(404).json({ message: 'Medical Center not found' });
+
+    const docIndex = center.doctors.findIndex(
+      (d, idx) => String(d._id) === doctorId || String(idx) === doctorId
+    );
+    if (docIndex === -1) return res.status(404).json({ message: 'Doctor / Service not found' });
+
+    const oldDoctorName = center.doctors[docIndex].doctorName;
+
+    center.doctors[docIndex].doctorName = doctorName;
+    center.doctors[docIndex].specialty = specialty;
+    center.doctors[docIndex].availableSlots = availableSlots;
+    await center.save();
+
+    // Keep existing appointments synced if doctor's name was edited
+    if (oldDoctorName !== doctorName) {
+      await Appointment.updateMany(
+        { center: centerId, doctorName: oldDoctorName },
+        { doctorName, specialty }
+      );
+    }
+
+    res.json({ message: 'Doctor / Service updated successfully!', center });
+  } catch (error) {
+    res.status(500).json({ message: 'Error updating doctor/service', error: error.message });
+  }
+};
+
+// Admin: Delete Doctor / Service from a Center
+export const deleteDoctorFromCenter = async (req, res) => {
+  try {
+    const { centerId, doctorId } = req.params;
+
+    const center = await MedicalCenter.findById(centerId);
+    if (!center) return res.status(404).json({ message: 'Medical Center not found' });
+
+    const docIndex = center.doctors.findIndex(
+      (d, idx) => String(d._id) === doctorId || String(idx) === doctorId
+    );
+    if (docIndex === -1) return res.status(404).json({ message: 'Doctor / Service not found' });
+
+    center.doctors.splice(docIndex, 1);
+    await center.save();
+
+    res.json({ message: 'Doctor / Service removed successfully!', center });
+  } catch (error) {
+    res.status(500).json({ message: 'Error removing doctor/service', error: error.message });
+  }
+};
+
+// Customer: Book Appointment
+export const bookAppointment = async (req, res) => {
+  try {
+    const { centerId, doctorName, specialty, date, timeSlot, notes } = req.body;
+
+    if (!centerId || !doctorName || !date || !timeSlot) {
+      return res.status(400).json({ message: 'Please select center, doctor, date and time' });
+    }
+
+    const lastAppt = await Appointment.findOne({
+      center: centerId,
+      doctorName,
+      date,
+    }).sort({ queueNumber: -1 });
+
+    const nextQueueNumber = lastAppt ? lastAppt.queueNumber + 1 : 1;
+
+    const appointment = await Appointment.create({
+      customer: req.user._id,
+      center: centerId,
+      doctorName,
+      specialty,
+      date,
+      timeSlot,
+      queueNumber: nextQueueNumber,
+      notes,
+    });
+
+    const populated = await Appointment.findById(appointment._id).populate('center', 'name city address');
+    res.status(201).json({
+      message: `Appointment Booked! Your Queue Number is #${nextQueueNumber}`,
+      appointment: populated,
+    });
+  } catch (error) {
+    res.status(500).json({ message: 'Booking failed', error: error.message });
+  }
+};
+
+// Customer: Get My Appointments & Live Queue
+export const getMyAppointments = async (req, res) => {
+  try {
+    const appointments = await Appointment.find({ customer: req.user._id })
+      .populate('center', 'name city address phone')
+      .sort({ createdAt: -1 });
+
+    const enriched = await Promise.all(
+      appointments.map(async (appt) => {
+        const sameQueueFilter = {
+          center: appt.center?._id,
+          doctorName: appt.doctorName,
+          date: appt.date,
+        };
+
+        const inProgress = await Appointment.findOne({
+          ...sameQueueFilter,
+          status: 'in-progress',
+        });
+
+        const lastCompleted = await Appointment.findOne({
+          ...sameQueueFilter,
+          status: 'completed',
+        }).sort({ queueNumber: -1 });
+
+        const currentServingNumber = inProgress
+          ? inProgress.queueNumber
+          : lastCompleted
+          ? lastCompleted.queueNumber
+          : 0;
+
+        let peopleAhead = 0;
+        if (appt.status === 'waiting') {
+          peopleAhead = await Appointment.countDocuments({
+            ...sameQueueFilter,
+            status: { $in: ['waiting', 'in-progress'] },
+            queueNumber: { $lt: appt.queueNumber },
+          });
+        }
+
+        return {
+          ...appt.toObject(),
+          currentServingNumber,
+          peopleAhead,
+          estimatedWaitMinutes: peopleAhead * 10,
+        };
+      })
+    );
+
+    res.json(enriched);
+  } catch (error) {
+    res.status(500).json({ message: 'Error fetching queue status', error: error.message });
+  }
+};
+
+// Customer: Cancel Appointment
+export const cancelMyAppointment = async (req, res) => {
+  try {
+    const appt = await Appointment.findOne({ _id: req.params.id, customer: req.user._id });
+    if (!appt) return res.status(404).json({ message: 'Appointment not found' });
+
+    appt.status = 'cancelled';
+    await appt.save();
+    res.json({ message: 'Appointment cancelled', appointment: appt });
+  } catch (error) {
+    res.status(500).json({ message: 'Error cancelling appointment', error: error.message });
+  }
+};
+
+// Provider: View Queue
+export const getProviderQueue = async (req, res) => {
+  try {
+    const { centerId, doctorName, date } = req.query;
+    const filter = {};
+    if (centerId) filter.center = centerId;
+    if (doctorName) filter.doctorName = doctorName;
+    if (date) filter.date = date;
+
+    const queue = await Appointment.find(filter)
+      .populate('customer', 'name email phone')
+      .populate('center', 'name city')
+      .sort({ date: 1, queueNumber: 1 });
+
+    res.json(queue);
+  } catch (error) {
+    res.status(500).json({ message: 'Error loading provider queue', error: error.message });
+  }
+};
+
+// Provider: Call Next Patient
+export const callNextPatient = async (req, res) => {
+  try {
+    const { centerId, doctorName, date } = req.body;
+
+    if (!centerId || !doctorName || !date) {
+      return res.status(400).json({ message: 'Select Medical Center, Doctor and Date first!' });
+    }
+
+    await Appointment.updateMany(
+      { center: centerId, doctorName, date, status: 'in-progress' },
+      { status: 'completed' }
+    );
+
+    const nextPatient = await Appointment.findOneAndUpdate(
+      { center: centerId, doctorName, date, status: 'waiting' },
+      { status: 'in-progress' },
+      { new: true }
+    ).populate('customer', 'name phone');
+
+    if (!nextPatient) {
+      return res.json({ message: 'No more waiting patients in this queue!', nextPatient: null });
+    }
+
+    res.json({
+      message: `Now Serving Token #${nextPatient.queueNumber} (${nextPatient.customer?.name})`,
+      nextPatient,
+    });
+  } catch (error) {
+    res.status(500).json({ message: 'Error calling next patient', error: error.message });
+  }
+};
+
+// Provider: Update Appointment Status
+export const updateAppointmentStatus = async (req, res) => {
+  try {
+    const { status } = req.body;
+    const appt = await Appointment.findByIdAndUpdate(
+      req.params.id,
+      { status },
+      { new: true }
+    );
+    res.json(appt);
+  } catch (error) {
+    res.status(500).json({ message: 'Error updating status', error: error.message });
+  }
+};
