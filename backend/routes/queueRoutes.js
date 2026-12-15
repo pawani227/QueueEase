@@ -14,6 +14,7 @@ import {
   deleteDoctorFromCenter,
   bookAppointment,
   getMyAppointments,
+  rescheduleMyAppointment,
   cancelMyAppointment,
   getProviderQueue,
   callNextPatient,
@@ -56,11 +57,13 @@ router.post('/centers/:centerId/doctors', verifyUser, addDoctorToCenter);
 router.put('/centers/:centerId/doctors/:doctorId', verifyUser, updateDoctorInCenter);
 router.delete('/centers/:centerId/doctors/:doctorId', verifyUser, deleteDoctorFromCenter);
 
-// Customer & Provider Queue Routes
+// Customer Appointments & Reschedule Routes
 router.post('/appointments', verifyUser, bookAppointment);
 router.get('/my-appointments', verifyUser, getMyAppointments);
+router.put('/appointments/:id/reschedule', verifyUser, rescheduleMyAppointment);
 router.patch('/appointments/:id/cancel', verifyUser, cancelMyAppointment);
 
+// Provider Queue Control Routes
 router.get('/provider-queue', verifyUser, getProviderQueue);
 router.post('/call-next', verifyUser, callNextPatient);
 router.patch('/appointments/:id/status', verifyUser, updateAppointmentStatus);

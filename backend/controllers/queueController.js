@@ -18,6 +18,42 @@ const createSafeUser = async ({ name, email, phone, password, role }) => {
   return newUser;
 };
 
+// Helper: Auto-Shift / Compact Queue Numbers (Removes gaps left by cancelled/rescheduled tokens)
+const resequenceSessionQueue = async (centerId, doctorName, date, timeSlot) => {
+  if (!centerId || !doctorName || !date || !timeSlot) return;
+
+  // Release queueNumber on any cancelled appointments in this session
+  await Appointment.updateMany(
+    {
+      center: centerId,
+      doctorName,
+      date,
+      timeSlot,
+      status: 'cancelled',
+      queueNumber: { $ne: 0 },
+    },
+    { $set: { queueNumber: 0 } }
+  );
+
+  // Get all active (completed, in-progress, waiting) appointments in order
+  const activeAppointments = await Appointment.find({
+    center: centerId,
+    doctorName,
+    date,
+    timeSlot,
+    status: { $ne: 'cancelled' },
+  }).sort({ queueNumber: 1, createdAt: 1 });
+
+  // Reassign sequential numbers 1, 2, 3... without gaps
+  for (let i = 0; i < activeAppointments.length; i++) {
+    const expectedNumber = i + 1;
+    if (activeAppointments[i].queueNumber !== expectedNumber) {
+      activeAppointments[i].queueNumber = expectedNumber;
+      await activeAppointments[i].save();
+    }
+  }
+};
+
 // Auto-seed Default Admin & Service Provider Accounts
 const seedDefaultAccounts = async () => {
   try {
@@ -111,7 +147,7 @@ export const getStaffUsers = async (req, res) => {
   }
 };
 
-// Admin: Delete a Staff / Provider Account
+// Admin: Delete Staff Account
 export const deleteStaffUser = async (req, res) => {
   try {
     if (String(req.user._id) === String(req.params.id)) {
@@ -228,7 +264,7 @@ export const createCenter = async (req, res) => {
   }
 };
 
-// Admin: Update (Edit) Medical Center
+// Admin: Update Medical Center
 export const updateCenter = async (req, res) => {
   try {
     const { name, city, address, phone } = req.body;
@@ -250,16 +286,14 @@ export const deleteCenter = async (req, res) => {
     const deleted = await MedicalCenter.findByIdAndDelete(req.params.id);
     if (!deleted) return res.status(404).json({ message: 'Medical Center not found' });
 
-    // Also remove appointments linked to this deleted center
     await Appointment.deleteMany({ center: req.params.id });
-
     res.json({ message: 'Medical Center deleted successfully!' });
   } catch (error) {
     res.status(500).json({ message: 'Error deleting center', error: error.message });
   }
 };
 
-// Admin: Add Doctor / Service to Center
+// Admin: Add Doctor / Service
 export const addDoctorToCenter = async (req, res) => {
   try {
     const { centerId } = req.params;
@@ -277,7 +311,7 @@ export const addDoctorToCenter = async (req, res) => {
   }
 };
 
-// Admin: Update (Edit) Doctor / Service inside a Center
+// Admin: Update Doctor / Service
 export const updateDoctorInCenter = async (req, res) => {
   try {
     const { centerId, doctorId } = req.params;
@@ -298,7 +332,6 @@ export const updateDoctorInCenter = async (req, res) => {
     center.doctors[docIndex].availableSlots = availableSlots;
     await center.save();
 
-    // Keep existing appointments synced if doctor's name was edited
     if (oldDoctorName !== doctorName) {
       await Appointment.updateMany(
         { center: centerId, doctorName: oldDoctorName },
@@ -312,7 +345,7 @@ export const updateDoctorInCenter = async (req, res) => {
   }
 };
 
-// Admin: Delete Doctor / Service from a Center
+// Admin: Delete Doctor / Service
 export const deleteDoctorFromCenter = async (req, res) => {
   try {
     const { centerId, doctorId } = req.params;
@@ -334,7 +367,7 @@ export const deleteDoctorFromCenter = async (req, res) => {
   }
 };
 
-// Customer: Book Appointment
+// Customer: Book Appointment (Ignores cancelled tokens so there are never any gaps!)
 export const bookAppointment = async (req, res) => {
   try {
     const { centerId, doctorName, specialty, date, timeSlot, notes } = req.body;
@@ -343,13 +376,19 @@ export const bookAppointment = async (req, res) => {
       return res.status(400).json({ message: 'Please select center, doctor, date and time' });
     }
 
-    const lastAppt = await Appointment.findOne({
+    // Ensure existing session queue has no gaps first
+    await resequenceSessionQueue(centerId, doctorName, date, timeSlot);
+
+    // Count only ACTIVE (non-cancelled) appointments in this session
+    const lastActiveAppt = await Appointment.findOne({
       center: centerId,
       doctorName,
       date,
+      timeSlot,
+      status: { $ne: 'cancelled' },
     }).sort({ queueNumber: -1 });
 
-    const nextQueueNumber = lastAppt ? lastAppt.queueNumber + 1 : 1;
+    const nextQueueNumber = lastActiveAppt ? lastActiveAppt.queueNumber + 1 : 1;
 
     const appointment = await Appointment.create({
       customer: req.user._id,
@@ -362,9 +401,14 @@ export const bookAppointment = async (req, res) => {
       notes,
     });
 
-    const populated = await Appointment.findById(appointment._id).populate('center', 'name city address');
+    const populated = await Appointment.findById(appointment._id).populate(
+      'center',
+      'name city address doctors'
+    );
     res.status(201).json({
-      message: `Appointment Booked! Your Queue Number is #${nextQueueNumber}`,
+      message: `Appointment Booked for ${timeSlot}! Your Queue Number is #${String(
+        nextQueueNumber
+      ).padStart(2, '0')}`,
       appointment: populated,
     });
   } catch (error) {
@@ -372,28 +416,44 @@ export const bookAppointment = async (req, res) => {
   }
 };
 
-// Customer: Get My Appointments & Live Queue
+// Customer: Get My Appointments & Live Queue (Auto-heals any gaps in active sessions)
 export const getMyAppointments = async (req, res) => {
   try {
+    // First find customer's appointments to identify active sessions
+    const initialAppts = await Appointment.find({ customer: req.user._id });
+
+    const sessionSet = new Set();
+    for (const a of initialAppts) {
+      if (a.status !== 'cancelled' && a.center && a.doctorName && a.date && a.timeSlot) {
+        const key = `${a.center}|${a.doctorName}|${a.date}|${a.timeSlot}`;
+        if (!sessionSet.has(key)) {
+          sessionSet.add(key);
+          await resequenceSessionQueue(a.center, a.doctorName, a.date, a.timeSlot);
+        }
+      }
+    }
+
+    // Reload updated appointments after compaction
     const appointments = await Appointment.find({ customer: req.user._id })
-      .populate('center', 'name city address phone')
+      .populate('center', 'name city address phone doctors')
       .sort({ createdAt: -1 });
 
     const enriched = await Promise.all(
       appointments.map(async (appt) => {
-        const sameQueueFilter = {
+        const sameSessionFilter = {
           center: appt.center?._id,
           doctorName: appt.doctorName,
           date: appt.date,
+          timeSlot: appt.timeSlot,
         };
 
         const inProgress = await Appointment.findOne({
-          ...sameQueueFilter,
+          ...sameSessionFilter,
           status: 'in-progress',
         });
 
         const lastCompleted = await Appointment.findOne({
-          ...sameQueueFilter,
+          ...sameSessionFilter,
           status: 'completed',
         }).sort({ queueNumber: -1 });
 
@@ -406,7 +466,7 @@ export const getMyAppointments = async (req, res) => {
         let peopleAhead = 0;
         if (appt.status === 'waiting') {
           peopleAhead = await Appointment.countDocuments({
-            ...sameQueueFilter,
+            ...sameSessionFilter,
             status: { $in: ['waiting', 'in-progress'] },
             queueNumber: { $lt: appt.queueNumber },
           });
@@ -427,33 +487,134 @@ export const getMyAppointments = async (req, res) => {
   }
 };
 
-// Customer: Cancel Appointment
+// Customer: Fair Reschedule + Auto-Shift Old Queue
+export const rescheduleMyAppointment = async (req, res) => {
+  try {
+    const { date, timeSlot, notes } = req.body;
+
+    if (!date || !timeSlot) {
+      return res.status(400).json({ message: 'Please select a valid date and time slot' });
+    }
+
+    const appt = await Appointment.findOne({
+      _id: req.params.id,
+      customer: req.user._id,
+    });
+
+    if (!appt) {
+      return res.status(404).json({ message: 'Appointment not found' });
+    }
+
+    if (appt.status !== 'waiting') {
+      return res.status(400).json({
+        message: 'Only waiting appointments can be rescheduled',
+      });
+    }
+
+    const oldDate = appt.date;
+    const oldTimeSlot = appt.timeSlot;
+    const isScheduleChanged = oldDate !== date || oldTimeSlot !== timeSlot;
+
+    let updatedQueueNumber = appt.queueNumber;
+
+    if (isScheduleChanged) {
+      // Compact target queue first & find last ACTIVE token
+      await resequenceSessionQueue(appt.center, appt.doctorName, date, timeSlot);
+
+      const lastActiveInTarget = await Appointment.findOne({
+        _id: { $ne: appt._id },
+        center: appt.center,
+        doctorName: appt.doctorName,
+        date: date,
+        timeSlot: timeSlot,
+        status: { $ne: 'cancelled' },
+      }).sort({ queueNumber: -1 });
+
+      updatedQueueNumber = lastActiveInTarget ? lastActiveInTarget.queueNumber + 1 : 1;
+    }
+
+    appt.date = date;
+    appt.timeSlot = timeSlot;
+    appt.queueNumber = updatedQueueNumber;
+    if (notes !== undefined) {
+      appt.notes = notes;
+    }
+
+    await appt.save();
+
+    // Shift up everyone who was waiting behind this patient in the OLD session!
+    if (isScheduleChanged) {
+      await resequenceSessionQueue(appt.center, appt.doctorName, oldDate, oldTimeSlot);
+    }
+
+    res.json({
+      message: isScheduleChanged
+        ? `Rescheduled to ${date} at ${timeSlot}! New Queue Token assigned: #${String(
+            updatedQueueNumber
+          ).padStart(2, '0')}`
+        : `Appointment notes updated! Your Token remains #${String(updatedQueueNumber).padStart(
+            2,
+            '0'
+          )}`,
+      appointment: appt,
+    });
+  } catch (error) {
+    res.status(500).json({ message: 'Error rescheduling appointment', error: error.message });
+  }
+};
+
+// Customer: Cancel Appointment + Auto-Shift Everyone Behind Up by 1!
 export const cancelMyAppointment = async (req, res) => {
   try {
     const appt = await Appointment.findOne({ _id: req.params.id, customer: req.user._id });
     if (!appt) return res.status(404).json({ message: 'Appointment not found' });
 
+    if (appt.status !== 'waiting') {
+      return res.status(400).json({ message: 'Only waiting appointments can be cancelled' });
+    }
+
     appt.status = 'cancelled';
+    appt.queueNumber = 0; // Release the token number
     await appt.save();
-    res.json({ message: 'Appointment cancelled', appointment: appt });
+
+    // Immediately shift up (#03 -> #02, #04 -> #03) for all remaining active patients!
+    await resequenceSessionQueue(appt.center, appt.doctorName, appt.date, appt.timeSlot);
+
+    res.json({
+      message: 'Appointment cancelled and queue tokens updated automatically!',
+      appointment: appt,
+    });
   } catch (error) {
     res.status(500).json({ message: 'Error cancelling appointment', error: error.message });
   }
 };
 
-// Provider: View Queue
+// Provider: View Queue (Auto-compacts active sessions before displaying)
 export const getProviderQueue = async (req, res) => {
   try {
-    const { centerId, doctorName, date } = req.query;
+    const { centerId, doctorName, date, timeSlot } = req.query;
     const filter = {};
     if (centerId) filter.center = centerId;
     if (doctorName) filter.doctorName = doctorName;
     if (date) filter.date = date;
+    if (timeSlot) filter.timeSlot = timeSlot;
+
+    const initialList = await Appointment.find(filter);
+    const sessionSet = new Set();
+    for (const a of initialList) {
+      if (a.center && a.doctorName && a.date && a.timeSlot) {
+        const key = `${a.center}|${a.doctorName}|${a.date}|${a.timeSlot}`;
+        if (!sessionSet.has(key)) {
+          sessionSet.add(key);
+          await resequenceSessionQueue(a.center, a.doctorName, a.date, a.timeSlot);
+        }
+      }
+    }
 
     const queue = await Appointment.find(filter)
       .populate('customer', 'name email phone')
       .populate('center', 'name city')
-      .sort({ date: 1, queueNumber: 1 });
+      .sort({ date: 1, timeSlot: 1, queueNumber: 1 });
 
     res.json(queue);
   } catch (error) {
@@ -464,21 +625,28 @@ export const getProviderQueue = async (req, res) => {
 // Provider: Call Next Patient
 export const callNextPatient = async (req, res) => {
   try {
-    const { centerId, doctorName, date } = req.body;
+    const { centerId, doctorName, date, timeSlot } = req.body;
 
     if (!centerId || !doctorName || !date) {
       return res.status(400).json({ message: 'Select Medical Center, Doctor and Date first!' });
     }
 
+    const sessionFilter = {
+      center: centerId,
+      doctorName,
+      date,
+      ...(timeSlot ? { timeSlot } : {}),
+    };
+
     await Appointment.updateMany(
-      { center: centerId, doctorName, date, status: 'in-progress' },
+      { ...sessionFilter, status: 'in-progress' },
       { status: 'completed' }
     );
 
     const nextPatient = await Appointment.findOneAndUpdate(
-      { center: centerId, doctorName, date, status: 'waiting' },
+      { ...sessionFilter, status: 'waiting' },
       { status: 'in-progress' },
-      { new: true }
+      { new: true, sort: { timeSlot: 1, queueNumber: 1 } }
     ).populate('customer', 'name phone');
 
     if (!nextPatient) {
@@ -486,7 +654,9 @@ export const callNextPatient = async (req, res) => {
     }
 
     res.json({
-      message: `Now Serving Token #${nextPatient.queueNumber} (${nextPatient.customer?.name})`,
+      message: `Now Serving Token #${String(nextPatient.queueNumber).padStart(2, '0')} [${
+        nextPatient.timeSlot
+      }] — ${nextPatient.customer?.name}`,
       nextPatient,
     });
   } catch (error) {
@@ -503,6 +673,9 @@ export const updateAppointmentStatus = async (req, res) => {
       { status },
       { new: true }
     );
+    if (appt && status === 'cancelled') {
+      await resequenceSessionQueue(appt.center, appt.doctorName, appt.date, appt.timeSlot);
+    }
     res.json(appt);
   } catch (error) {
     res.status(500).json({ message: 'Error updating status', error: error.message });

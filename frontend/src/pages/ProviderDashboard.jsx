@@ -13,6 +13,7 @@ const ProviderDashboard = () => {
   const [centerId, setCenterId] = useState('');
   const [doctorName, setDoctorName] = useState('');
   const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
+  const [timeSlot, setTimeSlot] = useState(''); // '' means All Sessions
   const [queue, setQueue] = useState([]);
   const [msg, setMsg] = useState('');
 
@@ -40,7 +41,7 @@ const ProviderDashboard = () => {
   const fetchQueue = async () => {
     try {
       const res = await axios.get(`${API_URL}/provider-queue`, {
-        params: { centerId, doctorName, date },
+        params: { centerId, doctorName, date, timeSlot },
         headers: getHeaders(),
       });
       setQueue(res.data);
@@ -51,15 +52,16 @@ const ProviderDashboard = () => {
 
   useEffect(() => {
     fetchQueue();
-  }, [centerId, doctorName, date]);
+  }, [centerId, doctorName, date, timeSlot]);
 
   const selectedCenterObj = centers.find((c) => c._id === centerId);
+  const selectedDoctorObj = selectedCenterObj?.doctors.find((d) => d.doctorName === doctorName);
 
   const handleCallNext = async () => {
     try {
       const res = await axios.post(
         `${API_URL}/call-next`,
-        { centerId, doctorName, date },
+        { centerId, doctorName, date, timeSlot },
         { headers: getHeaders() }
       );
       setMsg(res.data.message);
@@ -107,6 +109,7 @@ const ProviderDashboard = () => {
                 setCenterId(e.target.value);
                 const found = centers.find((c) => c._id === e.target.value);
                 setDoctorName(found?.doctors[0]?.doctorName || '');
+                setTimeSlot('');
               }}
             >
               {centers.map((c) => (
@@ -119,7 +122,13 @@ const ProviderDashboard = () => {
 
           <div>
             <label className="field-label">Doctor / Service:</label>
-            <select value={doctorName} onChange={(e) => setDoctorName(e.target.value)}>
+            <select
+              value={doctorName}
+              onChange={(e) => {
+                setDoctorName(e.target.value);
+                setTimeSlot('');
+              }}
+            >
               {selectedCenterObj?.doctors.map((d, i) => (
                 <option key={i} value={d.doctorName}>
                   {d.doctorName} ({d.specialty})
@@ -129,13 +138,25 @@ const ProviderDashboard = () => {
           </div>
 
           <div>
-            <label className="field-label">Queue Date (Clear to view all dates):</label>
+            <label className="field-label">Queue Date:</label>
             <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+          </div>
+
+          <div>
+            <label className="field-label">Session / Time Slot:</label>
+            <select value={timeSlot} onChange={(e) => setTimeSlot(e.target.value)}>
+              <option value="">All Time Slots</option>
+              {(selectedDoctorObj?.availableSlots || []).map((slot, idx) => (
+                <option key={idx} value={slot}>
+                  {slot}
+                </option>
+              ))}
+            </select>
           </div>
         </div>
 
         <button className="btn-call-next" onClick={handleCallNext}>
-          🔔 Call Next Patient
+          🔔 Call Next Patient {timeSlot ? `(${timeSlot} Session)` : ''}
         </button>
         {msg && (
           <div className="alert-success" style={{ marginTop: '12px' }}>
@@ -159,7 +180,8 @@ const ProviderDashboard = () => {
                       {item.customer?.name || 'Patient'}
                     </h4>
                     <div className="sub-text">
-                      📞 {item.customer?.phone || 'N/A'} | 📅 {item.date} | ⏰ {item.timeSlot}
+                      ⏰ Session: <strong>{item.timeSlot}</strong> | 📅 {item.date} | 📞{' '}
+                      {item.customer?.phone || 'N/A'}
                     </div>
                     {item.notes && <div className="sub-text">📝 Notes: {item.notes}</div>}
                   </div>
