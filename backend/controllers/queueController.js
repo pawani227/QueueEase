@@ -18,11 +18,10 @@ const createSafeUser = async ({ name, email, phone, password, role }) => {
   return newUser;
 };
 
-// Helper: Auto-Shift / Compact Queue Numbers (Removes gaps left by cancelled/rescheduled tokens)
+// Helper: Auto-Shift / Compact Queue Numbers
 const resequenceSessionQueue = async (centerId, doctorName, date, timeSlot) => {
   if (!centerId || !doctorName || !date || !timeSlot) return;
 
-  // Release queueNumber on any cancelled appointments in this session
   await Appointment.updateMany(
     {
       center: centerId,
@@ -35,7 +34,6 @@ const resequenceSessionQueue = async (centerId, doctorName, date, timeSlot) => {
     { $set: { queueNumber: 0 } }
   );
 
-  // Get all active (completed, in-progress, waiting) appointments in order
   const activeAppointments = await Appointment.find({
     center: centerId,
     doctorName,
@@ -44,7 +42,6 @@ const resequenceSessionQueue = async (centerId, doctorName, date, timeSlot) => {
     status: { $ne: 'cancelled' },
   }).sort({ queueNumber: 1, createdAt: 1 });
 
-  // Reassign sequential numbers 1, 2, 3... without gaps
   for (let i = 0; i < activeAppointments.length; i++) {
     const expectedNumber = i + 1;
     if (activeAppointments[i].queueNumber !== expectedNumber) {
@@ -132,6 +129,85 @@ export const registerAccountWithRole = async (req, res) => {
     });
   } catch (error) {
     res.status(500).json({ message: 'Registration failed', error: error.message });
+  }
+};
+
+// --- USER PROFILE CONTROLLERS (All Roles: Customer, Provider, Admin) ---
+
+// 1. Get Logged-in User Profile
+export const getMyProfile = async (req, res) => {
+  try {
+    const user = await User.findById(req.user._id).select('-password');
+    if (!user) return res.status(404).json({ message: 'User profile not found' });
+    res.json(user);
+  } catch (error) {
+    res.status(500).json({ message: 'Error loading profile', error: error.message });
+  }
+};
+
+// 2. Update Logged-in User's Name & Phone Number
+export const updateMyProfile = async (req, res) => {
+  try {
+    const { name, phone } = req.body;
+
+    if (!name || !phone) {
+      return res.status(400).json({ message: 'Full Name and Phone Number are required' });
+    }
+
+    const updatedUser = await User.findByIdAndUpdate(
+      req.user._id,
+      { name: name.trim(), phone: phone.trim() },
+      { new: true, runValidators: true }
+    ).select('-password');
+
+    if (!updatedUser) return res.status(404).json({ message: 'User not found' });
+
+    res.json({
+      message: 'Profile details updated successfully!',
+      user: {
+        _id: updatedUser._id,
+        id: updatedUser._id,
+        name: updatedUser.name,
+        email: updatedUser.email,
+        phone: updatedUser.phone,
+        role: updatedUser.role,
+        createdAt: updatedUser.createdAt,
+      },
+    });
+  } catch (error) {
+    res.status(500).json({ message: 'Failed to update profile', error: error.message });
+  }
+};
+
+// 3. Change Logged-in User's Password
+export const changeMyPassword = async (req, res) => {
+  try {
+    const { currentPassword, newPassword } = req.body;
+
+    if (!currentPassword || !newPassword) {
+      return res.status(400).json({ message: 'Please enter both current and new passwords' });
+    }
+
+    if (newPassword.length < 6) {
+      return res.status(400).json({ message: 'New password must be at least 6 characters long' });
+    }
+
+    const user = await User.findById(req.user._id).select('+password');
+    if (!user) return res.status(404).json({ message: 'User not found' });
+
+    const isMatch = await bcrypt.compare(currentPassword, user.password);
+    if (!isMatch) {
+      return res.status(400).json({ message: 'Current password is incorrect!' });
+    }
+
+    const salt = await bcrypt.genSalt(10);
+    const hashedPassword = await bcrypt.hash(newPassword, salt);
+
+    await User.updateOne({ _id: user._id }, { $set: { password: hashedPassword } });
+
+    res.json({ message: 'Password changed successfully!' });
+  } catch (error) {
+    res.status(500).json({ message: 'Failed to change password', error: error.message });
   }
 };
 
@@ -367,7 +443,7 @@ export const deleteDoctorFromCenter = async (req, res) => {
   }
 };
 
-// Customer: Book Appointment (Ignores cancelled tokens so there are never any gaps!)
+// Customer: Book Appointment
 export const bookAppointment = async (req, res) => {
   try {
     const { centerId, doctorName, specialty, date, timeSlot, notes } = req.body;
@@ -376,10 +452,8 @@ export const bookAppointment = async (req, res) => {
       return res.status(400).json({ message: 'Please select center, doctor, date and time' });
     }
 
-    // Ensure existing session queue has no gaps first
     await resequenceSessionQueue(centerId, doctorName, date, timeSlot);
 
-    // Count only ACTIVE (non-cancelled) appointments in this session
     const lastActiveAppt = await Appointment.findOne({
       center: centerId,
       doctorName,
@@ -416,10 +490,9 @@ export const bookAppointment = async (req, res) => {
   }
 };
 
-// Customer: Get My Appointments & Live Queue (Auto-heals any gaps in active sessions)
+// Customer: Get My Appointments & Live Queue
 export const getMyAppointments = async (req, res) => {
   try {
-    // First find customer's appointments to identify active sessions
     const initialAppts = await Appointment.find({ customer: req.user._id });
 
     const sessionSet = new Set();
@@ -433,7 +506,6 @@ export const getMyAppointments = async (req, res) => {
       }
     }
 
-    // Reload updated appointments after compaction
     const appointments = await Appointment.find({ customer: req.user._id })
       .populate('center', 'name city address phone doctors')
       .sort({ createdAt: -1 });
@@ -518,7 +590,6 @@ export const rescheduleMyAppointment = async (req, res) => {
     let updatedQueueNumber = appt.queueNumber;
 
     if (isScheduleChanged) {
-      // Compact target queue first & find last ACTIVE token
       await resequenceSessionQueue(appt.center, appt.doctorName, date, timeSlot);
 
       const lastActiveInTarget = await Appointment.findOne({
@@ -542,7 +613,6 @@ export const rescheduleMyAppointment = async (req, res) => {
 
     await appt.save();
 
-    // Shift up everyone who was waiting behind this patient in the OLD session!
     if (isScheduleChanged) {
       await resequenceSessionQueue(appt.center, appt.doctorName, oldDate, oldTimeSlot);
     }
@@ -563,7 +633,7 @@ export const rescheduleMyAppointment = async (req, res) => {
   }
 };
 
-// Customer: Cancel Appointment + Auto-Shift Everyone Behind Up by 1!
+// Customer: Cancel Appointment + Auto-Shift Queue
 export const cancelMyAppointment = async (req, res) => {
   try {
     const appt = await Appointment.findOne({ _id: req.params.id, customer: req.user._id });
@@ -574,10 +644,9 @@ export const cancelMyAppointment = async (req, res) => {
     }
 
     appt.status = 'cancelled';
-    appt.queueNumber = 0; // Release the token number
+    appt.queueNumber = 0;
     await appt.save();
 
-    // Immediately shift up (#03 -> #02, #04 -> #03) for all remaining active patients!
     await resequenceSessionQueue(appt.center, appt.doctorName, appt.date, appt.timeSlot);
 
     res.json({
@@ -589,7 +658,7 @@ export const cancelMyAppointment = async (req, res) => {
   }
 };
 
-// Provider: View Queue (Auto-compacts active sessions before displaying)
+// Provider: View Queue
 export const getProviderQueue = async (req, res) => {
   try {
     const { centerId, doctorName, date, timeSlot } = req.query;

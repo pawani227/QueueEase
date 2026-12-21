@@ -173,14 +173,26 @@ const CustomerDashboard = () => {
 
   return (
     <div className="dashboard-container">
-      <header className="top-bar">
+            <header className="top-bar">
         <div>
           <h1>QueueEase Medical Portal</h1>
-          <span>Welcome, {user?.name || 'Patient'} (Customer)</span>
+          <span>
+            Welcome, {JSON.parse(localStorage.getItem('user') || '{}')?.name || user?.name || 'Patient'} (Customer)
+          </span>
         </div>
-        <button className="btn-danger-sm" onClick={handleLogout}>
-          Logout
-        </button>
+        <div className="action-btns">
+          <button
+            type="button"
+            className="btn-outline-sm"
+            style={{ background: '#ffffff', color: '#00778b', fontWeight: 600 }}
+            onClick={() => navigate('/profile')}
+          >
+            👤 My Profile
+          </button>
+          <button className="btn-danger-sm" onClick={handleLogout}>
+            Logout
+          </button>
+        </div>
       </header>
 
       <div className="dashboard-grid">

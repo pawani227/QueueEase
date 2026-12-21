@@ -3,6 +3,9 @@ import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
 import {
   registerAccountWithRole,
+  getMyProfile,
+  updateMyProfile,
+  changeMyPassword,
   getStaffUsers,
   deleteStaffUser,
   getCenters,
@@ -41,6 +44,11 @@ const verifyUser = async (req, res, next) => {
   }
 };
 
+// User Profile Routes (Customer, Provider, Admin)
+router.get('/profile', verifyUser, getMyProfile);
+router.put('/profile', verifyUser, updateMyProfile);
+router.put('/profile/password', verifyUser, changeMyPassword);
+
 // Role-based Registration & Staff CRUD
 router.post('/register-account', registerAccountWithRole);
 router.get('/staff-users', verifyUser, getStaffUsers);
@@ -68,4 +76,4 @@ router.get('/provider-queue', verifyUser, getProviderQueue);
 router.post('/call-next', verifyUser, callNextPatient);
 router.patch('/appointments/:id/status', verifyUser, updateAppointmentStatus);
 
-export default router;
+export default router; 

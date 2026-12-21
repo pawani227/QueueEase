@@ -88,14 +88,26 @@ const ProviderDashboard = () => {
 
   return (
     <div className="dashboard-container">
-      <header className="top-bar">
+            <header className="top-bar">
         <div>
           <h1>QueueEase — Doctor / Staff Queue Control</h1>
-          <span>Logged in as: {user?.name || 'Service Provider'}</span>
+          <span>
+            Logged in as: {JSON.parse(localStorage.getItem('user') || '{}')?.name || user?.name || 'Service Provider'}
+          </span>
         </div>
-        <button className="btn-danger-sm" onClick={handleLogout}>
-          Logout
-        </button>
+        <div className="action-btns">
+          <button
+            type="button"
+            className="btn-outline-sm"
+            style={{ background: '#ffffff', color: '#00778b', fontWeight: 600 }}
+            onClick={() => navigate('/profile')}
+          >
+            👤 My Profile
+          </button>
+          <button className="btn-danger-sm" onClick={handleLogout}>
+            Logout
+          </button>
+        </div>
       </header>
 
       <div className="panel-card" style={{ marginBottom: '20px' }}>

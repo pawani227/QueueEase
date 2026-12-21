@@ -6,6 +6,7 @@ import Register from './pages/auth/Register';
 import CustomerDashboard from './pages/CustomerDashboard';
 import ProviderDashboard from './pages/ProviderDashboard';
 import AdminDashboard from './pages/AdminDashboard';
+import Profile from './pages/Profile';
 import './App.css';
 
 function App() {
@@ -16,6 +17,16 @@ function App() {
           <Route path="/" element={<Navigate to="/login" />} />
           <Route path="/login" element={<Login />} />
           <Route path="/register" element={<Register />} />
+
+          {/* Shared Profile Route for Customer, Provider & Admin */}
+          <Route
+            path="/profile"
+            element={
+              <ProtectedRoute allowedRoles={['customer', 'provider', 'admin']}>
+                <Profile />
+              </ProtectedRoute>
+            }
+          />
 
           <Route
             path="/customer/dashboard"
