@@ -1,6 +1,8 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
+import QRCode from 'qrcode';
+import { jsPDF } from 'jspdf';
 import { useAuth } from '../context/AuthContext';
 
 const API_URL = 'http://localhost:5000/api/queue';
@@ -11,6 +13,7 @@ const CustomerDashboard = () => {
 
   const todayDate = new Date().toISOString().split('T')[0];
 
+  const [patientProfile, setPatientProfile] = useState(null);
   const [centers, setCenters] = useState([]);
   const [search, setSearch] = useState('');
   const [selectedCenter, setSelectedCenter] = useState(null);
@@ -33,6 +36,10 @@ const CustomerDashboard = () => {
   const [rescheduleSuccess, setRescheduleSuccess] = useState('');
   const [rescheduleError, setRescheduleError] = useState('');
 
+  // QR E-Ticket Modal States
+  const [ticketModalAppt, setTicketModalAppt] = useState(null);
+  const [qrImageUrl, setQrImageUrl] = useState('');
+
   const getHeaders = () => {
     let token = localStorage.getItem('token');
     if (!token) {
@@ -40,6 +47,258 @@ const CustomerDashboard = () => {
       token = savedUser?.token || '';
     }
     return { Authorization: `Bearer ${token}` };
+  };
+
+  const getTicketRef = (id) => `QE-${String(id || '').slice(-6).toUpperCase()}`;
+
+  const getPatientDetails = () => {
+    const stored = JSON.parse(localStorage.getItem('user') || '{}');
+    return {
+      name: patientProfile?.name || stored?.name || user?.name || 'Registered Patient',
+      phone: patientProfile?.phone || stored?.phone || user?.phone || 'N/A',
+      email: patientProfile?.email || stored?.email || user?.email || 'N/A',
+    };
+  };
+
+  // Build Scannable QR Code Text Payload
+  const buildQrPayload = (appt) => {
+    const patient = getPatientDetails();
+    const ticketRef = getTicketRef(appt._id);
+    const tokenStr = `#${String(appt.queueNumber).padStart(2, '0')}`;
+
+    return [
+      '=== QUEUEEASE OFFICIAL E-TICKET ===',
+      `Ticket Ref: ${ticketRef}`,
+      `Queue Token: ${tokenStr}`,
+      `Status: ${appt.status.toUpperCase()}`,
+      `Patient: ${patient.name}`,
+      `Phone: ${patient.phone}`,
+      `Medical Center: ${appt.center?.name || 'Medical Center'} (${appt.center?.city || ''})`,
+      `Doctor/Service: ${appt.doctorName} - ${appt.specialty}`,
+      `Date: ${appt.date}`,
+      `Session Time: ${appt.timeSlot}`,
+      'Verified QueueEase Medical Pass',
+    ].join('\n');
+  };
+
+  // Open In-App QR E-Ticket Modal
+  const handleOpenTicketModal = async (appt) => {
+    try {
+      const qrPayload = buildQrPayload(appt);
+      const dataUrl = await QRCode.toDataURL(qrPayload, {
+        width: 240,
+        margin: 1,
+        color: { dark: '#0f172a', light: '#ffffff' },
+      });
+      setQrImageUrl(dataUrl);
+      setTicketModalAppt(appt);
+    } catch (err) {
+      console.error('QR generation failed:', err);
+      alert('Failed to generate QR code');
+    }
+  };
+
+  // Generate & Download Official PDF Receipt with Embedded QR Code
+  const handleDownloadPdfTicket = async (appt) => {
+    try {
+      const patient = getPatientDetails();
+      const ticketRef = getTicketRef(appt._id);
+      const tokenStr = `#${String(appt.queueNumber).padStart(2, '0')}`;
+      const qrPayload = buildQrPayload(appt);
+
+      const qrDataUrl = await QRCode.toDataURL(qrPayload, {
+        width: 300,
+        margin: 1,
+        color: { dark: '#0f172a', light: '#ffffff' },
+      });
+
+      const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+
+      // 1. Top Medical Header Banner
+      doc.setFillColor(0, 119, 139);
+      doc.rect(0, 0, 210, 38, 'F');
+
+      doc.setTextColor(255, 255, 255);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(22);
+      doc.text('QUEUEEASE MEDICAL PORTAL', 15, 18);
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(11);
+      doc.text('Official Online Appointment & Queue Management E-Ticket', 15, 27);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(12);
+      doc.text(`Ref: ${ticketRef}`, 195, 18, { align: 'right' });
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(10);
+      doc.text(`Status: ${appt.status.toUpperCase()}`, 195, 27, { align: 'right' });
+
+      // 2. Highlighted Queue Token Banner Box
+      doc.setFillColor(240, 249, 255);
+      doc.setDrawColor(125, 211, 252);
+      doc.roundedRect(15, 46, 180, 30, 3, 3, 'FD');
+
+      doc.setTextColor(3, 105, 161);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(11);
+      doc.text('ASSIGNED QUEUE TOKEN', 22, 56);
+      doc.setFontSize(26);
+      doc.text(tokenStr, 22, 69);
+
+      doc.setTextColor(15, 23, 42);
+      doc.setFontSize(11);
+      doc.text(`Appointment Date: ${appt.date}`, 90, 57);
+      doc.text(`Session Time: ${appt.timeSlot}`, 90, 67);
+
+      // 3. Left Column: Patient, Hospital & Consultation Details
+      let y = 90;
+
+      doc.setTextColor(0, 119, 139);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(13);
+      doc.text('Patient Information', 15, y);
+      doc.setDrawColor(203, 213, 225);
+      doc.line(15, y + 2, 125, y + 2);
+
+      y += 10;
+      doc.setTextColor(30, 41, 59);
+      doc.setFontSize(11);
+      doc.setFont('helvetica', 'bold');
+      doc.text('Full Name:', 15, y);
+      doc.setFont('helvetica', 'normal');
+      doc.text(String(patient.name), 48, y);
+
+      y += 8;
+      doc.setFont('helvetica', 'bold');
+      doc.text('Phone No:', 15, y);
+      doc.setFont('helvetica', 'normal');
+      doc.text(String(patient.phone), 48, y);
+
+      y += 8;
+      doc.setFont('helvetica', 'bold');
+      doc.text('Email:', 15, y);
+      doc.setFont('helvetica', 'normal');
+      doc.text(String(patient.email), 48, y);
+
+      y += 14;
+      doc.setTextColor(0, 119, 139);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(13);
+      doc.text('Medical Center & Consultation Details', 15, y);
+      doc.line(15, y + 2, 125, y + 2);
+
+      y += 10;
+      doc.setTextColor(30, 41, 59);
+      doc.setFontSize(11);
+      doc.setFont('helvetica', 'bold');
+      doc.text('Center:', 15, y);
+      doc.setFont('helvetica', 'normal');
+      doc.text(`${appt.center?.name || 'Medical Center'} (${appt.center?.city || ''})`, 48, y);
+
+      y += 8;
+      doc.setFont('helvetica', 'bold');
+      doc.text('Address:', 15, y);
+      doc.setFont('helvetica', 'normal');
+      const wrappedAddr = doc.splitTextToSize(String(appt.center?.address || 'N/A'), 76);
+      doc.text(wrappedAddr, 48, y);
+      y += wrappedAddr.length * 6 + 2;
+
+      doc.setFont('helvetica', 'bold');
+      doc.text('Center Tel:', 15, y);
+      doc.setFont('helvetica', 'normal');
+      doc.text(String(appt.center?.phone || 'N/A'), 48, y);
+
+      y += 8;
+      doc.setFont('helvetica', 'bold');
+      doc.text('Doctor:', 15, y);
+      doc.setFont('helvetica', 'normal');
+      doc.text(String(appt.doctorName), 48, y);
+
+      y += 8;
+      doc.setFont('helvetica', 'bold');
+      doc.text('Specialty:', 15, y);
+      doc.setFont('helvetica', 'normal');
+      doc.text(String(appt.specialty), 48, y);
+
+      if (appt.notes) {
+        y += 8;
+        doc.setFont('helvetica', 'bold');
+        doc.text('Notes:', 15, y);
+        doc.setFont('helvetica', 'normal');
+        const wrappedNotes = doc.splitTextToSize(String(appt.notes), 76);
+        doc.text(wrappedNotes, 48, y);
+      }
+
+      // 4. Right Column: QR Code Verification Box
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(203, 213, 225);
+      doc.roundedRect(135, 84, 60, 74, 3, 3, 'FD');
+
+      doc.addImage(qrDataUrl, 'PNG', 142, 89, 46, 46);
+
+      doc.setTextColor(15, 23, 42);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9.5);
+      doc.text('SCAN QR TO VERIFY', 165, 143, { align: 'center' });
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.5);
+      doc.setTextColor(100, 116, 139);
+      doc.text(ticketRef, 165, 150, { align: 'center' });
+
+      // 5. Important Patient Guidelines Box
+      const guideY = Math.max(y + 18, 176);
+      doc.setDrawColor(203, 213, 225);
+      doc.line(15, guideY, 195, guideY);
+
+      doc.setTextColor(0, 119, 139);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(12);
+      doc.text('Important Patient Instructions:', 15, guideY + 10);
+
+      doc.setTextColor(71, 85, 105);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(10);
+      doc.text(
+        '1. Track your real-time queue status online via QueueEase before leaving home.',
+        15,
+        guideY + 18
+      );
+      doc.text(
+        '2. Please arrive at the medical center 10-15 minutes before your estimated turn.',
+        15,
+        guideY + 25
+      );
+      doc.text(
+        '3. Present this PDF E-Ticket or QR Code (digital or printed) at the reception desk.',
+        15,
+        guideY + 32
+      );
+
+      // 6. Footer
+      doc.setFontSize(9);
+      doc.setTextColor(148, 163, 184);
+      doc.text(
+        `Generated by QueueEase Online Queue System on ${new Date().toLocaleString()}`,
+        105,
+        285,
+        { align: 'center' }
+      );
+
+      doc.save(`QueueEase-Ticket-${ticketRef}-Token${String(appt.queueNumber).padStart(2, '0')}.pdf`);
+    } catch (err) {
+      console.error('PDF download error:', err);
+      alert('Failed to download PDF receipt.');
+    }
+  };
+
+  const fetchProfileInfo = async () => {
+    try {
+      const res = await axios.get(`${API_URL}/profile`, { headers: getHeaders() });
+      setPatientProfile(res.data);
+    } catch (err) {
+      console.error(err);
+    }
   };
 
   const fetchCenters = async (searchQuery = '') => {
@@ -61,6 +320,7 @@ const CustomerDashboard = () => {
   };
 
   useEffect(() => {
+    fetchProfileInfo();
     fetchCenters();
     fetchMyAppointments();
 
@@ -171,14 +431,14 @@ const CustomerDashboard = () => {
     navigate('/login');
   };
 
+  const activePatient = getPatientDetails();
+
   return (
     <div className="dashboard-container">
-            <header className="top-bar">
+      <header className="top-bar">
         <div>
           <h1>QueueEase Medical Portal</h1>
-          <span>
-            Welcome, {JSON.parse(localStorage.getItem('user') || '{}')?.name || user?.name || 'Patient'} (Customer)
-          </span>
+          <span>Welcome, {activePatient.name} (Customer)</span>
         </div>
         <div className="action-btns">
           <button
@@ -295,16 +555,16 @@ const CustomerDashboard = () => {
           )}
         </div>
 
-        {/* Right Column: Live Queue Status & Fair Reschedule */}
+        {/* Right Column: Live Queue Status, QR E-Ticket & PDF Download */}
         <div className="panel-card">
           <div className="flex-between">
-            <h3>📡 My Live Queue Status</h3>
+            <h3>📡 My Live Queue Status & E-Tickets</h3>
             <button className="btn-outline-sm" onClick={fetchMyAppointments}>
               🔄 Refresh
             </button>
           </div>
           <p className="sub-text" style={{ marginTop: '4px', marginBottom: '15px' }}>
-            Automatically updates every 5 seconds (Auto-Shifting Smart Queue).
+            Automatically updates every 5 seconds. Download your QR E-Ticket PDF anytime.
           </p>
 
           {rescheduleSuccess && (
@@ -319,6 +579,7 @@ const CustomerDashboard = () => {
             <div className="queue-cards-list">
               {myAppointments.map((appt) => {
                 const slots = getSlotsForAppointment(appt);
+                const ticketRef = getTicketRef(appt._id);
 
                 return (
                   <div key={appt._id} className={`queue-ticket status-border-${appt.status}`}>
@@ -331,7 +592,8 @@ const CustomerDashboard = () => {
                           <strong>{appt.doctorName}</strong> • {appt.specialty}
                         </div>
                         <div className="sub-text">
-                          📅 {appt.date} | ⏰ Session: <strong>{appt.timeSlot}</strong>
+                          📅 {appt.date} | ⏰ Session: <strong>{appt.timeSlot}</strong> | 🎫{' '}
+                          <strong>{ticketRef}</strong>
                         </div>
                         {appt.notes && <div className="sub-text">📝 Notes: {appt.notes}</div>}
                       </div>
@@ -379,12 +641,27 @@ const CustomerDashboard = () => {
                       )}
                     </div>
 
+                    {/* Single Clean Button to Open QR E-Ticket Modal */}
+                    {appt.status !== 'cancelled' && (
+                      <div style={{ marginTop: '12px' }}>
+                        <button
+                          type="button"
+                          className="btn-qr-ticket"
+                          style={{ width: '100%', padding: '10px', fontSize: '14px' }}
+                          onClick={() => handleOpenTicketModal(appt)}
+                        >
+                          🎫 View QR E-Ticket
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Reschedule & Cancel Buttons (For Waiting Bookings) */}
                     {appt.status === 'waiting' && (
                       <>
                         {reschedulingId === appt._id ? (
                           <div
                             style={{
-                              marginTop: '14px',
+                              marginTop: '12px',
                               padding: '14px',
                               background: '#f0f9ff',
                               border: '1.5px solid #7dd3fc',
@@ -493,7 +770,7 @@ const CustomerDashboard = () => {
                               display: 'grid',
                               gridTemplateColumns: '1fr 1fr',
                               gap: '10px',
-                              marginTop: '12px',
+                              marginTop: '8px',
                             }}
                           >
                             <button
@@ -523,6 +800,79 @@ const CustomerDashboard = () => {
           )}
         </div>
       </div>
+
+      {/* QR Code E-Ticket Popup Modal */}
+      {ticketModalAppt && (
+        <div className="ticket-modal-overlay" onClick={() => setTicketModalAppt(null)}>
+          <div className="ticket-modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="ticket-modal-header">
+              <div>
+                <h3>QUEUEEASE E-TICKET</h3>
+                <span>Ref: {getTicketRef(ticketModalAppt._id)}</span>
+              </div>
+              <div className="ticket-token-badge">
+                #{String(ticketModalAppt.queueNumber).padStart(2, '0')}
+              </div>
+            </div>
+
+            <div className="ticket-modal-body">
+              <div className="qr-preview-box">
+                {qrImageUrl && <img src={qrImageUrl} alt="Appointment QR Code" />}
+                <span>Scan QR Code at Hospital Desk</span>
+              </div>
+
+              <div className="ticket-details-grid">
+                <div>
+                  <small>Patient Name</small>
+                  <strong>{activePatient.name}</strong>
+                </div>
+                <div>
+                  <small>Contact Phone</small>
+                  <strong>{activePatient.phone}</strong>
+                </div>
+                <div>
+                  <small>Medical Center</small>
+                  <strong>
+                    {ticketModalAppt.center?.name} ({ticketModalAppt.center?.city})
+                  </strong>
+                </div>
+                <div>
+                  <small>Doctor / Service</small>
+                  <strong>
+                    {ticketModalAppt.doctorName} ({ticketModalAppt.specialty})
+                  </strong>
+                </div>
+                <div>
+                  <small>Appointment Date</small>
+                  <strong>{ticketModalAppt.date}</strong>
+                </div>
+                <div>
+                  <small>Session Time</small>
+                  <strong>{ticketModalAppt.timeSlot}</strong>
+                </div>
+              </div>
+            </div>
+
+            <div className="ticket-modal-footer">
+              <button
+                type="button"
+                className="btn-pdf-download"
+                onClick={() => handleDownloadPdfTicket(ticketModalAppt)}
+              >
+                📥 Download Official PDF Receipt
+              </button>
+              <button
+                type="button"
+                className="btn-outline-sm"
+                style={{ padding: '10px 18px' }}
+                onClick={() => setTicketModalAppt(null)}
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

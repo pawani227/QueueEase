@@ -13,7 +13,8 @@ const ProviderDashboard = () => {
   const [centerId, setCenterId] = useState('');
   const [doctorName, setDoctorName] = useState('');
   const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
-  const [timeSlot, setTimeSlot] = useState(''); // '' means All Sessions
+  const [timeSlot, setTimeSlot] = useState('');
+  const [ticketSearch, setTicketSearch] = useState('');
   const [queue, setQueue] = useState([]);
   const [msg, setMsg] = useState('');
 
@@ -25,6 +26,8 @@ const ProviderDashboard = () => {
     }
     return { Authorization: `Bearer ${token}` };
   };
+
+  const getTicketRef = (id) => `QE-${String(id || '').slice(-6).toUpperCase()}`;
 
   useEffect(() => {
     axios.get(`${API_URL}/centers`).then((res) => {
@@ -86,13 +89,25 @@ const ProviderDashboard = () => {
     navigate('/login');
   };
 
+  // Filter queue by Ticket Reference (QE-XXXXXX) or Patient Name
+  const filteredQueue = queue.filter((item) => {
+    if (!ticketSearch.trim()) return true;
+    const q = ticketSearch.toLowerCase();
+    const ref = getTicketRef(item._id).toLowerCase();
+    const patientName = (item.customer?.name || '').toLowerCase();
+    return ref.includes(q) || patientName.includes(q);
+  });
+
   return (
     <div className="dashboard-container">
-            <header className="top-bar">
+      <header className="top-bar">
         <div>
           <h1>QueueEase — Doctor / Staff Queue Control</h1>
           <span>
-            Logged in as: {JSON.parse(localStorage.getItem('user') || '{}')?.name || user?.name || 'Service Provider'}
+            Logged in as:{' '}
+            {JSON.parse(localStorage.getItem('user') || '{}')?.name ||
+              user?.name ||
+              'Service Provider'}
           </span>
         </div>
         <div className="action-btns">
@@ -178,21 +193,34 @@ const ProviderDashboard = () => {
       </div>
 
       <div className="panel-card">
-        <h3>Patient Queue List ({queue.length})</h3>
-        {queue.length === 0 ? (
-          <div className="empty-box">No patients registered for this queue yet.</div>
+        <div className="flex-between" style={{ flexWrap: 'wrap', marginBottom: '12px' }}>
+          <h3 style={{ margin: 0 }}>Patient Queue List ({filteredQueue.length})</h3>
+          <input
+            type="text"
+            placeholder="🔍 Verify E-Ticket Ref (e.g. QE-...) or Patient Name"
+            value={ticketSearch}
+            onChange={(e) => setTicketSearch(e.target.value)}
+            style={{ maxWidth: '340px' }}
+          />
+        </div>
+
+        {filteredQueue.length === 0 ? (
+          <div className="empty-box">No matching patients found in this queue.</div>
         ) : (
-          <div className="queue-cards-list" style={{ marginTop: '15px' }}>
-            {queue.map((item) => (
+          <div className="queue-cards-list">
+            {filteredQueue.map((item) => (
               <div key={item._id} className={`queue-ticket status-border-${item.status}`}>
                 <div className="flex-between">
                   <div>
                     <h4>
-                      Token #{String(item.queueNumber).padStart(2, '0')} —{' '}
-                      {item.customer?.name || 'Patient'}
+                      {item.status === 'cancelled'
+                        ? 'Cancelled Booking'
+                        : `Token #${String(item.queueNumber).padStart(2, '0')}`}{' '}
+                      — {item.customer?.name || 'Patient'}
                     </h4>
                     <div className="sub-text">
-                      ⏰ Session: <strong>{item.timeSlot}</strong> | 📅 {item.date} | 📞{' '}
+                      🎫 Ref: <strong>{getTicketRef(item._id)}</strong> | ⏰ Session:{' '}
+                      <strong>{item.timeSlot}</strong> | 📅 {item.date} | 📞{' '}
                       {item.customer?.phone || 'N/A'}
                     </div>
                     {item.notes && <div className="sub-text">📝 Notes: {item.notes}</div>}
